@@ -75,17 +75,66 @@ button:disabled{opacity:.5}
 </section>
 <div id="toast" role="status"></div>
 
-<script src="rates.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const KEY = 'gsc:v1', OZ = 31.1034768, STALE_MIN = 15;
+const KEY = 'gsc:v1', OZ = 31.1034768, STALE_MIN = 15, TIMEOUT_MS = 10000;
 const fmtINR = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 const rupee = n => Number.isFinite(n) ? '₹' + fmtINR.format(Math.round(n)) : '—';
 const IDS = ['gold', 'silver', 'inr', 'tax'];
 
-let S = { gold: '', silver: '', inr: '', tax: '15', at: null, asof: null };   // asof = price time reported by the source
+/*API-START*/
+// One request, hard 10-second limit. No custom headers or fetch options, so the browser sends a plain CORS request (no preflight).
+async function getJSON(url) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 429 ? ' (too many requests)' : ''));
+    return await r.json();
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('no response within ' + TIMEOUT_MS / 1000 + ' seconds');
+    if (e && e.name === 'TypeError') throw new Error('request blocked or no internet connection');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+// Source 1: Gold-API.com, live spot prices (gold and silver in USD per troy ounce, USD/INR).
+async function fromGoldApi() {
+  const res = await Promise.allSettled(['XAU', 'XAG', 'XAU/INR', 'XAG/INR'].map(p => getJSON('https://api.gold-api.com/price/' + p)));
+  const [au, ag, aui, agi] = res.map(r => (r.status === 'fulfilled' ? r.value : null));
+  const fx = [aui, agi].map(x => x && +x.exchangeRate).find(v => v > 50 && v < 200);
+  const pick = (usd, inr, lo, hi) => {   // USD price if plausible, else derived from the INR price
+    const x = usd && +usd.price; if (x > lo && x < hi) return x;
+    const y = inr && fx && inr.price / fx; return y > lo && y < hi ? y : null;
+  };
+  const gold = pick(au, aui, 500, 20000), silver = pick(ag, agi, 5, 500);
+  if (!(gold && silver && fx)) {
+    const bad = res.find(r => r.status === 'rejected');
+    throw new Error(bad ? bad.reason.message : 'unexpected data received');
+  }
+  const times = [au, ag, aui, agi].filter(Boolean).map(x => Date.parse(x.updatedAt)).filter(Number.isFinite);
+  return { gold, silver, inr: fx, asof: times.length ? Math.min(...times) : null, src: 'Gold-API.com', daily: false };
+}
+
+// Source 2 (backup, daily rates): free currency-api dataset on jsDelivr, with its Cloudflare mirror. Values are checked before use.
+async function fromBackup() {
+  const one = async (u) => {
+    const j = await getJSON(u), x = (j && j.usd) || {};
+    const gold = 1 / x.xau, silver = 1 / x.xag, fx = +x.inr;
+    if (gold > 500 && gold < 20000 && silver > 5 && silver < 500 && fx > 50 && fx < 200)
+      return { gold, silver, inr: fx, asof: Date.parse(j.date + 'T00:00:00Z') || null, src: 'backup daily rates', daily: true };
+    throw new Error('unexpected data received');
+  };
+  try {   // both mirrors are asked at the same time; the first good answer wins
+    return await Promise.any(['https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json',
+                              'https://latest.currency-api.pages.dev/v1/currencies/usd.min.json'].map(one));
+  } catch (e) { throw (e && e.errors && e.errors[0]) || e; }
+}
+const SOURCES = [['Gold-API.com', fromGoldApi], ['Backup source', fromBackup]];
+/*API-END*/
+
+let S = { gold: '', silver: '', inr: '', tax: '15', at: null, asof: null, src: '', daily: false };   // asof = price time reported by the source
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
-let manual = false, failed = false, busy = false;
+let manual = false, failed = false, busy = false, errs = [];
 
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 const val = id => { const n = parseFloat(String(S[id]).replace(/,/g, '')); return Number.isFinite(n) && n >= 0 ? n : NaN; };
@@ -109,12 +158,16 @@ function render() {
   if (manual) { st.className = 'warn'; st.textContent = 'Manual rates in use. Tap Refresh Rates to switch back to live prices.'; }
   else if (failed) {
     st.className = 'warn';
-    st.textContent = t ? 'Could not reach the price source. Showing SAVED prices from ' + when(t) + ' (' + ago(age) + ' old). You can edit the rates above.'
-                       : 'Could not reach the price source and nothing is saved. Enter the rates above to calculate.';
+    const why = errs.length ? ' (' + errs.join('; ') + ')' : '';
+    st.textContent = t ? 'Could not get live prices' + why + '. Showing SAVED prices from ' + when(t) + ' (' + ago(age) + ' old). You can edit the rates above.'
+                       : 'Could not get live prices' + why + ' and nothing is saved. Enter the rates above to calculate.';
+  } else if (S.daily) {
+    st.className = 'warn';
+    st.textContent = 'BACKUP prices: the live source was unavailable' + (errs.length ? ' (' + errs[0] + ')' : '') + ', so daily rates from ' + when(t) + ' are shown. They can be up to a day old.';
   } else if (age !== null && age > STALE_MIN) {
     st.className = 'warn';
     st.textContent = 'DELAYED prices: the source last updated them ' + ago(age) + ' ago (' + when(t) + '). The market may be closed.';
-  } else if (t) { st.className = 'ok'; st.textContent = 'Live spot prices from Gold-API.com. Updated ' + when(t) + '.'; }
+  } else if (t) { st.className = 'ok'; st.textContent = 'Live spot prices from ' + (S.src || 'Gold-API.com') + '. Updated ' + when(t) + '.'; }
   else st.textContent = 'Loading live rates…';
 }
 
@@ -122,17 +175,23 @@ function fill() { for (const id of IDS) if (document.activeElement !== $(id)) $(
 
 async function load(force) {
   if (busy || (manual && !force)) return;
-  busy = true; $('refresh').disabled = true;
+  busy = true; $('refresh').disabled = true; errs = [];
   let ok = false;
-  for (const src of GSC_SOURCES) {
-    try {
-      const r = await src();
-      S.gold = String(+r.gold.toFixed(2)); S.silver = String(+r.silver.toFixed(2)); S.inr = String(+r.inr.toFixed(4));
-      S.asof = r.asof; S.at = Date.now(); ok = true; break;
-    } catch (e) { /* try the next source */ }
+  try {
+    for (const [name, fn] of SOURCES) {
+      try {
+        const r = await fn();
+        S.gold = String(+r.gold.toFixed(2)); S.silver = String(+r.silver.toFixed(2)); S.inr = String(+r.inr.toFixed(4));
+        S.asof = r.asof; S.at = Date.now(); S.src = r.src; S.daily = r.daily; ok = true;
+        if (!r.daily) errs = []; else errs = errs.slice(0, 1);
+        break;
+      } catch (e) { errs.push(name + ': ' + ((e && e.message) || e)); }
+    }
+  } catch (e) { errs.push('script error: ' + ((e && e.message) || e)); }
+  finally {                                   // always runs, so the page can never stay on "Loading"
+    failed = !ok; if (ok) { manual = false; save(); fill(); }
+    busy = false; $('refresh').disabled = false; render();
   }
-  failed = !ok; if (ok) { manual = false; save(); fill(); }
-  busy = false; $('refresh').disabled = false; render();
 }
 
 for (const id of IDS) $(id).addEventListener('input', e => {
@@ -146,7 +205,7 @@ function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('on
 $('copy').onclick = async () => {
   const c = calc();
   if (![c.g, c.s, c.t].every(Number.isFinite)) return toast('Enter the rates first');
-  const t = S.asof || S.at, delayed = t && (Date.now() - t) / 60000 > STALE_MIN;
+  const t = S.asof || S.at, delayed = S.daily || failed || (t && (Date.now() - t) / 60000 > STALE_MIN);
   const text = [
     '*Gold & Silver Rates*',
     'Gold (10 g): ' + rupee(c.g + c.gt),
@@ -154,13 +213,14 @@ $('copy').onclick = async () => {
     '(includes ' + c.t + '% tax)',
     '',
     'Gold $' + val('gold') + '/oz, Silver $' + val('silver') + '/oz, USD/INR ' + val('inr'),
-    manual ? 'Manual rates' : 'Source: Gold-API.com spot, ' + (t ? when(t) : 'time unknown') + (delayed || failed ? ' (DELAYED)' : '')
+    manual ? 'Manual rates' : 'Source: ' + (S.src || 'Gold-API.com') + ', ' + (t ? when(t) : 'time unknown') + (delayed ? ' (DELAYED)' : '')
   ].join('\n');
   try { await navigator.clipboard.writeText(text); }
   catch { const a = document.createElement('textarea'); a.value = text; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); }
   toast('Copied. Paste it in WhatsApp');
 };
 
+addEventListener('error', e => { $('status').className = 'warn'; $('status').textContent = 'Page error: ' + e.message; });
 fill(); render(); load();
 setInterval(() => { if (!document.hidden) load(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
