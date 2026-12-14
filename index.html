@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gold &amp; Silver Live Price Calculator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#000;--panel:#0e0d0b;--line:#2a2620;--gold:#d9b45b;--gold2:#f3dc9a;--silver:#cfd3d8;--text:#ece7dc;--mute:#8d877b;--warn:#e8a33d;
+--num:"Bodoni Moda",Georgia,"Times New Roman",serif;--ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 var(--ui);padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));max-width:520px;margin-inline:auto}
+h1{font:600 15px/1.2 var(--ui);color:var(--mute);margin:4px 0 16px;letter-spacing:.02em}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 18px 14px;margin-bottom:12px}
+.card h2{margin:0;font:600 15px var(--ui)}
+.gold h2{color:var(--gold)}.silver h2{color:var(--silver)}
+.big{font:700 clamp(40px,13vw,58px)/1.1 var(--num);margin:6px 0 12px;font-variant-numeric:lining-nums tabular-nums;letter-spacing:-.01em;overflow-wrap:anywhere}
+.gold .big{background:linear-gradient(180deg,var(--gold2),var(--gold) 70%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.silver .big{background:linear-gradient(180deg,#fff,var(--silver) 70%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.rows{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:14px;color:var(--mute);border-top:1px solid var(--line);padding-top:10px}
+.rows b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums;text-align:right}
+.rates{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+label{display:block;font-size:13px;color:var(--mute)}
+input{width:100%;margin-top:4px;background:#000;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;font:500 18px var(--ui);font-variant-numeric:tabular-nums}
+input:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{border-radius:10px;padding:14px;font:600 15px var(--ui);cursor:pointer;border:1px solid var(--gold);color:var(--gold);background:transparent}
+button.primary{background:var(--gold);color:#000}
+button:disabled{opacity:.5}
+#status{font-size:13px;margin:12px 2px 0;color:var(--mute)}
+#status.warn{color:var(--warn)}
+#status.ok::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#58c27d;margin-right:7px}
+.note{font-size:12px;color:var(--mute);margin:6px 2px 0}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--gold);color:#000;padding:10px 16px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.on{opacity:1}
+@media (prefers-reduced-motion:reduce){#toast{transition:none}}
+</style>
+</head>
+<body>
+<h1>Gold &amp; Silver Live Price Calculator</h1>
+
+<section class="card gold" aria-live="polite">
+  <h2>Gold, per 10 grams</h2>
+  <div class="big" id="goldFinal">—</div>
+  <div class="rows"><span>Price before tax</span><b id="goldBase">—</b><span>Tax (<span class="tx">15</span>%)</span><b id="goldTax">—</b></div>
+</section>
+
+<section class="card silver" aria-live="polite">
+  <h2>Silver, per kg</h2>
+  <div class="big" id="silverFinal">—</div>
+  <div class="rows"><span>Price before tax</span><b id="silverBase">—</b><span>Tax (<span class="tx">15</span>%)</span><b id="silverTax">—</b></div>
+</section>
+
+<section class="card">
+  <h2>Rates</h2>
+  <div class="rates">
+    <label>Gold, international ($ per oz)<input id="gold" inputmode="decimal" autocomplete="off"></label>
+    <label>Silver, international ($ per oz)<input id="silver" inputmode="decimal" autocomplete="off"></label>
+    <label>USD to INR<input id="inr" inputmode="decimal" autocomplete="off"></label>
+    <label>Tax (%)<input id="tax" inputmode="decimal" autocomplete="off"></label>
+  </div>
+  <div class="btns">
+    <button class="primary" id="refresh">Refresh Rates</button>
+    <button id="copy">Copy Results</button>
+  </div>
+  <p id="status" role="status">Loading live rates…</p>
+  <p class="note">International spot prices converted to INR, before any dealer premium. Dealer rates may differ.</p>
+</section>
+<div id="toast" role="status"></div>
+
+<script src="rates.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'gsc:v1', OZ = 31.1034768, STALE_MIN = 15;
+const fmtINR = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const rupee = n => Number.isFinite(n) ? '₹' + fmtINR.format(Math.round(n)) : '—';
+const IDS = ['gold', 'silver', 'inr', 'tax'];
+
+let S = { gold: '', silver: '', inr: '', tax: '15', at: null, asof: null };   // asof = price time reported by the source
+try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
+let manual = false, failed = false, busy = false;
+
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+const val = id => { const n = parseFloat(String(S[id]).replace(/,/g, '')); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+const when = t => new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+const ago = m => m < 60 ? Math.max(1, Math.round(m)) + ' min' : m < 2880 ? Math.round(m / 60) + ' hours' : Math.round(m / 1440) + ' days';
+
+function calc() {
+  const g = val('gold') * val('inr') * 10 / OZ;
+  const s = val('silver') * val('inr') * 1000 / OZ;
+  const t = val('tax');
+  return { g, s, gt: g * t / 100, st: s * t / 100, t };
+}
+
+function render() {
+  const c = calc();
+  $('goldBase').textContent = rupee(c.g);   $('goldTax').textContent = rupee(c.gt);   $('goldFinal').textContent = rupee(c.g + c.gt);
+  $('silverBase').textContent = rupee(c.s); $('silverTax').textContent = rupee(c.st); $('silverFinal').textContent = rupee(c.s + c.st);
+  document.querySelectorAll('.tx').forEach(e => e.textContent = Number.isFinite(c.t) ? c.t : '—');
+  const st = $('status'), t = S.asof || S.at, age = t ? (Date.now() - t) / 60000 : null;
+  st.className = '';
+  if (manual) { st.className = 'warn'; st.textContent = 'Manual rates in use. Tap Refresh Rates to switch back to live prices.'; }
+  else if (failed) {
+    st.className = 'warn';
+    st.textContent = t ? 'Could not reach the price source. Showing SAVED prices from ' + when(t) + ' (' + ago(age) + ' old). You can edit the rates above.'
+                       : 'Could not reach the price source and nothing is saved. Enter the rates above to calculate.';
+  } else if (age !== null && age > STALE_MIN) {
+    st.className = 'warn';
+    st.textContent = 'DELAYED prices: the source last updated them ' + ago(age) + ' ago (' + when(t) + '). The market may be closed.';
+  } else if (t) { st.className = 'ok'; st.textContent = 'Live spot prices from Gold-API.com. Updated ' + when(t) + '.'; }
+  else st.textContent = 'Loading live rates…';
+}
+
+function fill() { for (const id of IDS) if (document.activeElement !== $(id)) $(id).value = S[id]; }
+
+async function load(force) {
+  if (busy || (manual && !force)) return;
+  busy = true; $('refresh').disabled = true;
+  let ok = false;
+  for (const src of GSC_SOURCES) {
+    try {
+      const r = await src();
+      S.gold = String(+r.gold.toFixed(2)); S.silver = String(+r.silver.toFixed(2)); S.inr = String(+r.inr.toFixed(4));
+      S.asof = r.asof; S.at = Date.now(); ok = true; break;
+    } catch (e) { /* try the next source */ }
+  }
+  failed = !ok; if (ok) { manual = false; save(); fill(); }
+  busy = false; $('refresh').disabled = false; render();
+}
+
+for (const id of IDS) $(id).addEventListener('input', e => {
+  S[id] = e.target.value; if (id !== 'tax') manual = true; save(); render();
+});
+
+$('refresh').onclick = () => { manual = false; load(true); };
+
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 1800); }
+
+$('copy').onclick = async () => {
+  const c = calc();
+  if (![c.g, c.s, c.t].every(Number.isFinite)) return toast('Enter the rates first');
+  const t = S.asof || S.at, delayed = t && (Date.now() - t) / 60000 > STALE_MIN;
+  const text = [
+    '*Gold & Silver Rates*',
+    'Gold (10 g): ' + rupee(c.g + c.gt),
+    'Silver (1 kg): ' + rupee(c.s + c.st),
+    '(includes ' + c.t + '% tax)',
+    '',
+    'Gold $' + val('gold') + '/oz, Silver $' + val('silver') + '/oz, USD/INR ' + val('inr'),
+    manual ? 'Manual rates' : 'Source: Gold-API.com spot, ' + (t ? when(t) : 'time unknown') + (delayed || failed ? ' (DELAYED)' : '')
+  ].join('\n');
+  try { await navigator.clipboard.writeText(text); }
+  catch { const a = document.createElement('textarea'); a.value = text; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); }
+  toast('Copied. Paste it in WhatsApp');
+};
+
+fill(); render(); load();
+setInterval(() => { if (!document.hidden) load(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js'));
+</script>
+</body>
+</html>
