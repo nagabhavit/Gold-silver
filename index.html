@@ -236,14 +236,14 @@ $('copy').onclick = async () => {
 
 /*BTC-START*/
 const BTC_KEY = 'gsc:btc', usdFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-let B = { usd: null, inr: null, at: null, usdConv: false };   // inr = direct Coinbase BTC-INR price, when available
-try { Object.assign(B, JSON.parse(localStorage.getItem(BTC_KEY) || '{}')); } catch {}
+let B = { usd: null, at: null };   // BTC/USD from Coinbase. The INR price is always USD x the live USD/INR rate (Coinbase's own INR quote was found to be off by ~11%).
+try { const o = JSON.parse(localStorage.getItem(BTC_KEY) || '{}'); B.usd = o.usd > 0 ? o.usd : null; B.at = o.at || null; } catch {}
 let btcBusy = false, btcFailed = false, btcErr = '';
 
-async function coinbase(cur, lo, hi) {      // Coinbase public spot price: {"data":{"amount":"...","currency":"USD"}}
-  const j = await getJSON('https://api.coinbase.com/v2/prices/BTC-' + cur + '/spot');
+async function coinbaseUsd() {      // Coinbase public spot price: {"data":{"amount":"...","currency":"USD"}}
+  const j = await getJSON('https://api.coinbase.com/v2/prices/BTC-USD/spot');
   const a = parseFloat(j && j.data && j.data.amount);
-  if (!(a > lo && a < hi)) throw new Error('unexpected data received');
+  if (!(a > 500 && a < 1e7)) throw new Error('unexpected data received');
   return a;
 }
 
@@ -251,30 +251,23 @@ async function loadBtc() {
   if (btcBusy) return;
   btcBusy = true; btcErr = '';
   try {
-    const [u, i] = await Promise.allSettled([coinbase('USD', 500, 1e7), coinbase('INR', 5e4, 1e9)]);
-    let usd = u.status === 'fulfilled' ? u.value : null;
-    const inr = i.status === 'fulfilled' ? i.value : null, fx = val('inr');
-    B.usdConv = false;
-    if (usd === null && inr !== null && fx > 0) { usd = inr / fx; B.usdConv = true; }
-    if (usd === null) throw (u.reason || new Error('no price received'));
-    B.usd = usd; B.inr = inr; B.at = Date.now();
-    btcFailed = false;
+    B.usd = await coinbaseUsd(); B.at = Date.now(); btcFailed = false;
     try { localStorage.setItem(BTC_KEY, JSON.stringify(B)); } catch {}
   } catch (e) { btcFailed = true; btcErr = (e && e.message) || String(e); }
   finally { btcBusy = false; renderBtc(); }   // a Bitcoin problem never touches the gold and silver code
 }
 
-function btcInrValue() {
-  const fx = val('inr'), direct = B.inr > 0;
-  return { direct, fx, inr: direct ? B.inr : (B.usd > 0 && fx > 0 ? B.usd * fx : NaN) };
+function btcInrValue() {   // always converted: BTC/USD x the USD/INR rate shown in the Rates box
+  const fx = val('inr');
+  return { fx, inr: B.usd > 0 && fx > 0 ? B.usd * fx : NaN };
 }
 
 function renderBtc() {
   try {
-    const { direct, fx, inr } = btcInrValue(), st = $('btcStatus');
+    const { fx, inr } = btcInrValue(), st = $('btcStatus');
     $('btcInr').textContent = rupee(inr);
     $('btcUsd').textContent = B.usd > 0 ? '$' + usdFmt.format(B.usd) : '—';
-    $('btcNote').textContent = !(B.usd > 0) ? '—' : direct ? 'Direct BTC/INR price' : Number.isFinite(inr) ? 'Converted at ' + fx + ' INR/USD' : 'Needs the USD/INR rate';
+    $('btcNote').textContent = !(B.usd > 0) ? '—' : Number.isFinite(inr) ? 'Converted at ' + fx + ' INR/USD' : 'Needs the USD/INR rate';
     const age = B.at ? (Date.now() - B.at) / 60000 : null;
     st.className = 'bstatus';
     if (btcFailed) {
@@ -285,7 +278,7 @@ function renderBtc() {
       st.className = 'bstatus warn';
       st.textContent = btcBusy ? 'Showing saved price from ' + when(B.at) + ' (' + ago(age) + ' old). Updating…'
                                : 'DELAYED: last Bitcoin update was ' + when(B.at) + ' (' + ago(age) + ' ago).';
-    } else if (B.at) { st.className = 'bstatus ok'; st.textContent = 'Source: Coinbase spot price. Updated ' + when(B.at) + '.'; }
+    } else if (B.at) { st.className = 'bstatus ok'; st.textContent = 'Source: Coinbase BTC/USD spot price. Updated ' + when(B.at) + '.'; }
     else st.textContent = 'Loading Bitcoin price…';
   } catch (e) { /* never let the Bitcoin card break the page */ }
 }
@@ -293,9 +286,9 @@ function renderBtc() {
 function btcLines() {
   try {
     if (!(B.usd > 0)) return [];
-    const { direct, inr } = btcInrValue(), age = B.at ? (Date.now() - B.at) / 60000 : 0;
+    const { inr } = btcInrValue(), age = B.at ? (Date.now() - B.at) / 60000 : 0;
     return ['', '*Bitcoin (1 BTC)*',
-      Number.isFinite(inr) ? 'INR: ' + rupee(inr) + (direct ? '' : ' (converted from USD)') : 'INR: unavailable',
+      Number.isFinite(inr) ? 'INR: ' + rupee(inr) + ' (converted from USD)' : 'INR: unavailable',
       'USD: $' + usdFmt.format(B.usd) + ' (no tax added)',
       'Source: Coinbase, ' + when(B.at) + (btcFailed || age > 1.5 ? ' (DELAYED)' : '')];
   } catch (e) { return []; }
