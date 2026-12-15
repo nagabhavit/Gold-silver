@@ -43,6 +43,7 @@ button:disabled{opacity:.5}
 .bstatus{font-size:13px;margin:10px 0 0;color:var(--mute)}
 .bstatus.warn{color:var(--warn)}
 .bstatus.ok::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#58c27d;margin-right:7px}
+.rows small{font-size:12px;line-height:1.3}
 .note{font-size:12px;color:var(--mute);margin:6px 2px 0}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--gold);color:#000;padding:10px 16px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.on{opacity:1}
@@ -67,9 +68,15 @@ button:disabled{opacity:.5}
 <section class="card btc" aria-live="polite">
   <h2>Bitcoin (BTC), per 1 BTC</h2>
   <div class="big" id="btcInr">—</div>
-  <p class="bstatus" id="btcLabel" style="margin:-4px 0 12px">Loading…</p>
-  <div class="rows"><span>Price in USD</span><b id="btcUsd">—</b><span>USD/INR rate used</span><b id="btcNote">—</b><span>Tax</span><b>Not added</b></div>
-  <p class="bstatus" id="btcStatus" role="status">Loading Bitcoin price…</p>
+  <p class="bstatus" style="margin:-4px 0 12px">Bitcoin INR price: Coinbase BTC/INR quote. This is Coinbase's own quote, not an Indian exchange price.</p>
+  <div class="rows">
+    <span>Bitcoin USD price<br><small>Coinbase BTC/USD spot</small></span><b id="btcUsd">—</b>
+    <span>Converted INR price<br><small id="btcConvSrc">BTC/USD × USD/INR (calculated, not a traded price)</small></span><b id="btcConv">—</b>
+    <span>Tax</span><b>Not added</b>
+  </div>
+  <p class="bstatus" id="btcLabel">Loading…</p>
+  <p class="bstatus warn" id="btcGap" hidden></p>
+  <p class="bstatus" id="btcStatus" role="status">Loading Bitcoin prices…</p>
 </section>
 
 <section class="card">
@@ -237,77 +244,100 @@ $('copy').onclick = async () => {
 
 /*BTC-START*/
 const BTC_KEY = 'gsc:btc', usdFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-let B = { usd: null, at: null };   // BTC/USD from Coinbase. The INR price is always USD x the live USD/INR rate (Coinbase's own INR quote was found to be off by ~11%).
-try { const o = JSON.parse(localStorage.getItem(BTC_KEY) || '{}'); B.usd = o.usd > 0 ? o.usd : null; B.at = o.at || null; } catch {}
-let btcBusy = false, btcFailed = false, btcErr = '';
+const FX_HIDE_MIN = 4320, BTC_STALE_MIN = 1.5;   // a USD/INR rate older than 72 hours is not used; Bitcoin prices older than 90 s are flagged
+// usd = Coinbase BTC/USD spot, inr = Coinbase BTC/INR spot (its own quote). Each keeps its own time, error and saved value.
+let B = { usd: null, inr: null, usdAt: null, inrAt: null };
+try {
+  const o = JSON.parse(localStorage.getItem(BTC_KEY) || '{}');
+  if (o.usd > 0) { B.usd = o.usd; B.usdAt = o.usdAt || o.at || null; }
+  if (o.inr > 0) { B.inr = o.inr; B.inrAt = o.inrAt || o.at || null; }
+} catch {}
+let btcBusy = false, usdFail = '', inrFail = '';
 
-async function coinbaseUsd() {      // Coinbase public spot price: {"data":{"amount":"...","currency":"USD"}}
-  const j = await getJSON('https://api.coinbase.com/v2/prices/BTC-USD/spot');
+async function coinbaseSpot(cur, lo, hi) {      // Coinbase public spot price: {"data":{"amount":"...","currency":"USD"}}
+  const j = await getJSON('https://api.coinbase.com/v2/prices/BTC-' + cur + '/spot');
   const a = parseFloat(j && j.data && j.data.amount);
-  if (!(a > 500 && a < 1e7)) throw new Error('unexpected data received');
+  if (!(a > lo && a < hi)) throw new Error('unexpected data received');
   return a;
 }
 
 async function loadBtc() {
   if (btcBusy) return;
-  btcBusy = true; btcErr = '';
+  btcBusy = true;
   try {
-    B.usd = await coinbaseUsd(); B.at = Date.now(); btcFailed = false;
+    const [u, i] = await Promise.allSettled([coinbaseSpot('USD', 500, 1e7), coinbaseSpot('INR', 5e4, 1e9)]), t = Date.now();
+    const why = r => (r.reason && r.reason.message) || String(r.reason);
+    if (u.status === 'fulfilled') { B.usd = u.value; B.usdAt = t; usdFail = ''; } else usdFail = why(u);
+    if (i.status === 'fulfilled') { B.inr = i.value; B.inrAt = t; inrFail = ''; } else inrFail = why(i);
     try { localStorage.setItem(BTC_KEY, JSON.stringify(B)); } catch {}
-  } catch (e) { btcFailed = true; btcErr = (e && e.message) || String(e); }
+  } catch (e) { usdFail = inrFail = (e && e.message) || String(e); }
   finally { btcBusy = false; renderBtc(); }   // a Bitcoin problem never touches the gold and silver code
 }
 
-const FX_HIDE_MIN = 4320;   // a USD/INR rate older than 72 hours is not used at all
-
-// Is the USD/INR rate (the one in the Rates box, from the gold/silver section) usable for Bitcoin?
+// Is the USD/INR rate (the one in the Rates box, from the gold/silver section) usable for the converted price?
 function fxState() {
   const fx = val('inr');
-  if (!(fx > 50 && fx < 200)) return { ok: false, msg: 'USD/INR rate unavailable, so the INR price is not shown.' };
+  if (!(fx > 50 && fx < 200)) return { ok: false, msg: 'USD/INR rate unavailable, so the converted INR price is not shown.' };
   if (manual) return { ok: true, fx, level: 'warn', tag: 'MANUAL', msg: 'Using the rates you entered manually (USD/INR ' + fx + ').' };
   const t = S.asof || S.at;
-  if (!t) return { ok: false, msg: 'USD/INR rate has no update time, so the INR price is not shown.' };
+  if (!t) return { ok: false, msg: 'USD/INR rate has no update time, so the converted INR price is not shown.' };
   const age = (Date.now() - t) / 60000;
-  if (age > FX_HIDE_MIN) return { ok: false, msg: 'USD/INR rate is ' + ago(age) + ' old, so the INR price is not shown.' };
-  if (failed) return { ok: true, fx, level: 'warn', tag: 'SAVED', msg: 'SAVED USD/INR rate from ' + when(t) + ' (' + ago(age) + ' old): the live rate is unavailable. INR price may be outdated.' };
-  if (S.daily) return { ok: true, fx, level: 'warn', tag: 'DAILY BACKUP', msg: 'DAILY BACKUP USD/INR rate from ' + when(t) + '. INR price may be up to a day off.' };
-  if (age > STALE_MIN) return { ok: true, fx, level: 'warn', tag: 'STALE', msg: 'STALE USD/INR rate: exchange-rate data is ' + ago(age) + ' old (' + when(t) + '). INR price may be outdated.' };
+  if (age > FX_HIDE_MIN) return { ok: false, msg: 'USD/INR rate is ' + ago(age) + ' old, so the converted INR price is not shown.' };
+  if (failed) return { ok: true, fx, level: 'warn', tag: 'SAVED', msg: 'SAVED USD/INR rate from ' + when(t) + ' (' + ago(age) + ' old): the live rate is unavailable. Converted price may be outdated.' };
+  if (S.daily) return { ok: true, fx, level: 'warn', tag: 'DAILY BACKUP', msg: 'DAILY BACKUP USD/INR rate from ' + when(t) + '. Converted price may be up to a day off.' };
+  if (age > STALE_MIN) return { ok: true, fx, level: 'warn', tag: 'STALE', msg: 'STALE USD/INR rate: exchange-rate data is ' + ago(age) + ' old (' + when(t) + '). Converted price may be outdated.' };
   return { ok: true, fx, level: '', tag: '', msg: 'Converted from USD using live exchange rate.' };
 }
 
-function renderBtc() {   // runs whenever the Bitcoin price, the USD/INR rate or the exchange-rate status changes
+function btcGap(f) {   // how far apart are the two INR prices? (only when both were refreshed together)
+  if (usdFail || inrFail || !(B.usd > 0 && B.inr > 0) || !f.ok) return null;
+  const conv = B.usd * f.fx, pct = (B.inr / conv - 1) * 100;
+  return Math.abs(pct) > 2 ? { pct, implied: B.inr / B.usd } : null;
+}
+
+function itemStatus(name, v, at, fail) {   // null when this value is fresh
+  const age = at ? (Date.now() - at) / 60000 : null;
+  if (fail) return at ? 'Could not refresh ' + name + ' (' + fail + '). Showing SAVED value from ' + when(at) + ' (' + ago(age) + ' old).'
+                      : 'Could not get ' + name + ' (' + fail + ').';
+  if (v > 0 && age > BTC_STALE_MIN) return btcBusy ? 'Showing saved ' + name + ' from ' + when(at) + ' (' + ago(age) + ' old). Updating…'
+                                                   : 'DELAYED ' + name + ': last update ' + when(at) + ' (' + ago(age) + ' ago).';
+  return null;
+}
+
+function renderBtc() {   // runs whenever a Bitcoin price, the USD/INR rate or the exchange-rate status changes
   try {
-    const f = fxState(), st = $('btcStatus');
-    const inr = f.ok && B.usd > 0 ? B.usd * f.fx : NaN;
-    $('btcInr').textContent = rupee(inr);
+    const f = fxState(), conv = f.ok && B.usd > 0 ? B.usd * f.fx : NaN;
+    $('btcInr').textContent = rupee(B.inr);
     $('btcUsd').textContent = B.usd > 0 ? '$' + usdFmt.format(B.usd) : '—';
-    $('btcNote').textContent = f.ok ? String(f.fx) : '—';
+    $('btcConv').textContent = rupee(conv);
+    $('btcConvSrc').textContent = 'BTC/USD × USD/INR' + (f.ok ? ' ' + f.fx : '') + ' (calculated, not a traded price)';
     $('btcLabel').className = 'bstatus' + (f.ok && !f.level ? '' : ' warn');
-    $('btcLabel').textContent = f.msg;
-    const age = B.at ? (Date.now() - B.at) / 60000 : null;
-    st.className = 'bstatus';
-    if (btcFailed) {
-      st.className = 'bstatus warn';
-      st.textContent = B.at ? 'Could not refresh Bitcoin (' + btcErr + '). Showing SAVED price from ' + when(B.at) + ' (' + ago(age) + ' old).'
-                            : 'Could not get the Bitcoin price (' + btcErr + ').';
-    } else if (age !== null && age > 1.5) {
-      st.className = 'bstatus warn';
-      st.textContent = btcBusy ? 'Showing saved price from ' + when(B.at) + ' (' + ago(age) + ' old). Updating…'
-                               : 'DELAYED: last Bitcoin update was ' + when(B.at) + ' (' + ago(age) + ' ago).';
-    } else if (B.at) { st.className = 'bstatus ok'; st.textContent = 'Source: Coinbase BTC/USD spot price. Updated ' + when(B.at) + '.'; }
-    else st.textContent = 'Loading Bitcoin price…';
+    $('btcLabel').textContent = B.usd > 0 || !f.ok ? f.msg : 'Waiting for the Bitcoin USD price before converting.';
+    const g = btcGap(f), ge = $('btcGap');
+    ge.hidden = !g;
+    if (g) ge.textContent = "The two INR prices differ by " + Math.abs(g.pct).toFixed(1) + "% (Coinbase's direct INR quote is " + (g.pct > 0 ? 'higher' : 'lower') +
+      "). Coinbase's two quotes imply " + g.implied.toFixed(2) + ' INR/USD, but the live rate is ' + f.fx + '. They do not agree, so treat both INR prices as indicative.';
+    const st = $('btcStatus'), msgs = [itemStatus('Bitcoin USD price', B.usd, B.usdAt, usdFail), itemStatus('Bitcoin INR price', B.inr, B.inrAt, inrFail)].filter(Boolean);
+    const last = Math.max(B.usdAt || 0, B.inrAt || 0);
+    if (msgs.length) { st.className = 'bstatus warn'; st.textContent = msgs.join(' '); }
+    else if (last) { st.className = 'bstatus ok'; st.textContent = 'Sources: Coinbase BTC/USD and BTC/INR spot prices. Updated ' + when(last) + '.'; }
+    else { st.className = 'bstatus'; st.textContent = 'Loading Bitcoin prices…'; }
   } catch (e) { /* never let the Bitcoin card break the page */ }
 }
 
 function btcLines() {
   try {
-    if (!(B.usd > 0)) return [];
-    const f = fxState(), inr = f.ok ? B.usd * f.fx : NaN, age = B.at ? (Date.now() - B.at) / 60000 : 0;
-    return ['', '*Bitcoin (1 BTC)*',
-      Number.isFinite(inr) ? 'INR: ' + rupee(inr) + ' (converted from USD at ' + f.fx + (f.tag ? ', ' + f.tag + ' exchange rate' : '') + ')'
-                           : 'INR: not available (' + f.msg + ')',
-      'USD: $' + usdFmt.format(B.usd) + ' (no tax added)',
-      'Source: Coinbase, ' + when(B.at) + (btcFailed || age > 1.5 ? ' (DELAYED)' : '')];
+    if (!(B.usd > 0 || B.inr > 0)) return [];
+    const f = fxState(), conv = f.ok && B.usd > 0 ? B.usd * f.fx : NaN, g = btcGap(f), now = Date.now();
+    const flag = (v, at, fail) => !(v > 0) ? '' : (fail || (now - at) / 60000 > BTC_STALE_MIN) ? ' (DELAYED)' : '';
+    const L = ['', '*Bitcoin (1 BTC)*',
+      'USD: ' + (B.usd > 0 ? '$' + usdFmt.format(B.usd) + ' (Coinbase BTC/USD spot)' + flag(B.usd, B.usdAt, usdFail) : 'not available'),
+      'INR (direct): ' + (B.inr > 0 ? rupee(B.inr) + " (Coinbase BTC/INR quote, not an Indian exchange price)" + flag(B.inr, B.inrAt, inrFail) : 'not available'),
+      'INR (converted): ' + (Number.isFinite(conv) ? rupee(conv) + ' (BTC/USD x USD/INR ' + f.fx + (f.tag ? ', ' + f.tag + ' exchange rate' : '') + '; calculated, not a traded price)'
+                                                  : 'not available (' + f.msg + ')')];
+    if (g) L.push('Note: the two INR prices differ by ' + Math.abs(g.pct).toFixed(1) + '%, so treat both as indicative.');
+    L.push('No tax added. Updated: ' + when(Math.max(B.usdAt || 0, B.inrAt || 0)));
+    return L;
   } catch (e) { return []; }
 }
 /*BTC-END*/
