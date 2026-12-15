@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Gold &amp; Silver Live Price Calculator</title>
+<title>Gold, Silver &amp; Bitcoin Live Prices</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <link rel="manifest" href="manifest.webmanifest">
@@ -37,6 +37,12 @@ button:disabled{opacity:.5}
 #status{font-size:13px;margin:12px 2px 0;color:var(--mute)}
 #status.warn{color:var(--warn)}
 #status.ok::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#58c27d;margin-right:7px}
+.btc h2{color:#f7931a}
+.btc .big{background:linear-gradient(180deg,#ffc27a,#f7931a 70%);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:clamp(34px,11vw,52px)}
+.btc{border-color:#3a2a14}
+.bstatus{font-size:13px;margin:10px 0 0;color:var(--mute)}
+.bstatus.warn{color:var(--warn)}
+.bstatus.ok::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#58c27d;margin-right:7px}
 .note{font-size:12px;color:var(--mute);margin:6px 2px 0}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--gold);color:#000;padding:10px 16px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.on{opacity:1}
@@ -44,7 +50,7 @@ button:disabled{opacity:.5}
 </style>
 </head>
 <body>
-<h1>Gold &amp; Silver Live Price Calculator</h1>
+<h1>Gold, Silver &amp; Bitcoin Live Prices</h1>
 
 <section class="card gold" aria-live="polite">
   <h2>Gold, per 10 grams</h2>
@@ -56,6 +62,13 @@ button:disabled{opacity:.5}
   <h2>Silver, per kg</h2>
   <div class="big" id="silverFinal">—</div>
   <div class="rows"><span>Price before tax</span><b id="silverBase">—</b><span>Tax (<span class="tx">15</span>%)</span><b id="silverTax">—</b></div>
+</section>
+
+<section class="card btc" aria-live="polite">
+  <h2>Bitcoin (BTC), per 1 BTC</h2>
+  <div class="big" id="btcInr">—</div>
+  <div class="rows"><span>Price in USD</span><b id="btcUsd">—</b><span>INR price</span><b id="btcNote">—</b><span>Tax</span><b>Not added</b></div>
+  <p class="bstatus" id="btcStatus" role="status">Loading Bitcoin price…</p>
 </section>
 
 <section class="card">
@@ -139,7 +152,7 @@ let manual = false, failed = false, busy = false, errs = [];
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 const val = id => { const n = parseFloat(String(S[id]).replace(/,/g, '')); return Number.isFinite(n) && n >= 0 ? n : NaN; };
 const when = t => new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
-const ago = m => m < 60 ? Math.max(1, Math.round(m)) + ' min' : m < 2880 ? Math.round(m / 60) + ' hours' : Math.round(m / 1440) + ' days';
+const ago = m => m < 60 ? Math.max(1, Math.round(m)) + ' min' : m < 2880 ? Math.round(m / 60) + (Math.round(m / 60) === 1 ? ' hour' : ' hours') : Math.round(m / 1440) + ' days';
 
 function calc() {
   const g = val('gold') * val('inr') * 10 / OZ;
@@ -169,6 +182,7 @@ function render() {
     st.textContent = 'DELAYED prices: the source last updated them ' + ago(age) + ' ago (' + when(t) + '). The market may be closed.';
   } else if (t) { st.className = 'ok'; st.textContent = 'Live spot prices from ' + (S.src || 'Gold-API.com') + '. Updated ' + when(t) + '.'; }
   else st.textContent = 'Loading live rates…';
+  renderBtc();
 }
 
 function fill() { for (const id of IDS) if (document.activeElement !== $(id)) $(id).value = S[id]; }
@@ -214,16 +228,87 @@ $('copy').onclick = async () => {
     '',
     'Gold $' + val('gold') + '/oz, Silver $' + val('silver') + '/oz, USD/INR ' + val('inr'),
     manual ? 'Manual rates' : 'Source: ' + (S.src || 'Gold-API.com') + ', ' + (t ? when(t) : 'time unknown') + (delayed ? ' (DELAYED)' : '')
-  ].join('\n');
+  ].concat(btcLines()).join('\n');
   try { await navigator.clipboard.writeText(text); }
   catch { const a = document.createElement('textarea'); a.value = text; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); }
   toast('Copied. Paste it in WhatsApp');
 };
 
+/*BTC-START*/
+const BTC_KEY = 'gsc:btc', usdFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let B = { usd: null, inr: null, at: null, usdConv: false };   // inr = direct Coinbase BTC-INR price, when available
+try { Object.assign(B, JSON.parse(localStorage.getItem(BTC_KEY) || '{}')); } catch {}
+let btcBusy = false, btcFailed = false, btcErr = '';
+
+async function coinbase(cur, lo, hi) {      // Coinbase public spot price: {"data":{"amount":"...","currency":"USD"}}
+  const j = await getJSON('https://api.coinbase.com/v2/prices/BTC-' + cur + '/spot');
+  const a = parseFloat(j && j.data && j.data.amount);
+  if (!(a > lo && a < hi)) throw new Error('unexpected data received');
+  return a;
+}
+
+async function loadBtc() {
+  if (btcBusy) return;
+  btcBusy = true; btcErr = '';
+  try {
+    const [u, i] = await Promise.allSettled([coinbase('USD', 500, 1e7), coinbase('INR', 5e4, 1e9)]);
+    let usd = u.status === 'fulfilled' ? u.value : null;
+    const inr = i.status === 'fulfilled' ? i.value : null, fx = val('inr');
+    B.usdConv = false;
+    if (usd === null && inr !== null && fx > 0) { usd = inr / fx; B.usdConv = true; }
+    if (usd === null) throw (u.reason || new Error('no price received'));
+    B.usd = usd; B.inr = inr; B.at = Date.now();
+    btcFailed = false;
+    try { localStorage.setItem(BTC_KEY, JSON.stringify(B)); } catch {}
+  } catch (e) { btcFailed = true; btcErr = (e && e.message) || String(e); }
+  finally { btcBusy = false; renderBtc(); }   // a Bitcoin problem never touches the gold and silver code
+}
+
+function btcInrValue() {
+  const fx = val('inr'), direct = B.inr > 0;
+  return { direct, fx, inr: direct ? B.inr : (B.usd > 0 && fx > 0 ? B.usd * fx : NaN) };
+}
+
+function renderBtc() {
+  try {
+    const { direct, fx, inr } = btcInrValue(), st = $('btcStatus');
+    $('btcInr').textContent = rupee(inr);
+    $('btcUsd').textContent = B.usd > 0 ? '$' + usdFmt.format(B.usd) : '—';
+    $('btcNote').textContent = !(B.usd > 0) ? '—' : direct ? 'Direct BTC/INR price' : Number.isFinite(inr) ? 'Converted at ' + fx + ' INR/USD' : 'Needs the USD/INR rate';
+    const age = B.at ? (Date.now() - B.at) / 60000 : null;
+    st.className = 'bstatus';
+    if (btcFailed) {
+      st.className = 'bstatus warn';
+      st.textContent = B.at ? 'Could not refresh Bitcoin (' + btcErr + '). Showing SAVED price from ' + when(B.at) + ' (' + ago(age) + ' old).'
+                            : 'Could not get the Bitcoin price (' + btcErr + ').';
+    } else if (age !== null && age > 1.5) {
+      st.className = 'bstatus warn';
+      st.textContent = btcBusy ? 'Showing saved price from ' + when(B.at) + ' (' + ago(age) + ' old). Updating…'
+                               : 'DELAYED: last Bitcoin update was ' + when(B.at) + ' (' + ago(age) + ' ago).';
+    } else if (B.at) { st.className = 'bstatus ok'; st.textContent = 'Source: Coinbase spot price. Updated ' + when(B.at) + '.'; }
+    else st.textContent = 'Loading Bitcoin price…';
+  } catch (e) { /* never let the Bitcoin card break the page */ }
+}
+
+function btcLines() {
+  try {
+    if (!(B.usd > 0)) return [];
+    const { direct, inr } = btcInrValue(), age = B.at ? (Date.now() - B.at) / 60000 : 0;
+    return ['', '*Bitcoin (1 BTC)*',
+      Number.isFinite(inr) ? 'INR: ' + rupee(inr) + (direct ? '' : ' (converted from USD)') : 'INR: unavailable',
+      'USD: $' + usdFmt.format(B.usd) + ' (no tax added)',
+      'Source: Coinbase, ' + when(B.at) + (btcFailed || age > 1.5 ? ' (DELAYED)' : '')];
+  } catch (e) { return []; }
+}
+/*BTC-END*/
+
 addEventListener('error', e => { $('status').className = 'warn'; $('status').textContent = 'Page error: ' + e.message; });
 fill(); render(); load();
 setInterval(() => { if (!document.hidden) load(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+loadBtc();
+setInterval(() => { if (!document.hidden) loadBtc(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadBtc(); });
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js'));
 </script>
 </body>
