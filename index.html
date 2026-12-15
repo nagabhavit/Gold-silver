@@ -67,7 +67,8 @@ button:disabled{opacity:.5}
 <section class="card btc" aria-live="polite">
   <h2>Bitcoin (BTC), per 1 BTC</h2>
   <div class="big" id="btcInr">—</div>
-  <div class="rows"><span>Price in USD</span><b id="btcUsd">—</b><span>INR price</span><b id="btcNote">—</b><span>Tax</span><b>Not added</b></div>
+  <p class="bstatus" id="btcLabel" style="margin:-4px 0 12px">Loading…</p>
+  <div class="rows"><span>Price in USD</span><b id="btcUsd">—</b><span>USD/INR rate used</span><b id="btcNote">—</b><span>Tax</span><b>Not added</b></div>
   <p class="bstatus" id="btcStatus" role="status">Loading Bitcoin price…</p>
 </section>
 
@@ -257,17 +258,32 @@ async function loadBtc() {
   finally { btcBusy = false; renderBtc(); }   // a Bitcoin problem never touches the gold and silver code
 }
 
-function btcInrValue() {   // always converted: BTC/USD x the USD/INR rate shown in the Rates box
+const FX_HIDE_MIN = 4320;   // a USD/INR rate older than 72 hours is not used at all
+
+// Is the USD/INR rate (the one in the Rates box, from the gold/silver section) usable for Bitcoin?
+function fxState() {
   const fx = val('inr');
-  return { fx, inr: B.usd > 0 && fx > 0 ? B.usd * fx : NaN };
+  if (!(fx > 50 && fx < 200)) return { ok: false, msg: 'USD/INR rate unavailable, so the INR price is not shown.' };
+  if (manual) return { ok: true, fx, level: 'warn', tag: 'MANUAL', msg: 'Using the rates you entered manually (USD/INR ' + fx + ').' };
+  const t = S.asof || S.at;
+  if (!t) return { ok: false, msg: 'USD/INR rate has no update time, so the INR price is not shown.' };
+  const age = (Date.now() - t) / 60000;
+  if (age > FX_HIDE_MIN) return { ok: false, msg: 'USD/INR rate is ' + ago(age) + ' old, so the INR price is not shown.' };
+  if (failed) return { ok: true, fx, level: 'warn', tag: 'SAVED', msg: 'SAVED USD/INR rate from ' + when(t) + ' (' + ago(age) + ' old): the live rate is unavailable. INR price may be outdated.' };
+  if (S.daily) return { ok: true, fx, level: 'warn', tag: 'DAILY BACKUP', msg: 'DAILY BACKUP USD/INR rate from ' + when(t) + '. INR price may be up to a day off.' };
+  if (age > STALE_MIN) return { ok: true, fx, level: 'warn', tag: 'STALE', msg: 'STALE USD/INR rate: exchange-rate data is ' + ago(age) + ' old (' + when(t) + '). INR price may be outdated.' };
+  return { ok: true, fx, level: '', tag: '', msg: 'Converted from USD using live exchange rate.' };
 }
 
-function renderBtc() {
+function renderBtc() {   // runs whenever the Bitcoin price, the USD/INR rate or the exchange-rate status changes
   try {
-    const { fx, inr } = btcInrValue(), st = $('btcStatus');
+    const f = fxState(), st = $('btcStatus');
+    const inr = f.ok && B.usd > 0 ? B.usd * f.fx : NaN;
     $('btcInr').textContent = rupee(inr);
     $('btcUsd').textContent = B.usd > 0 ? '$' + usdFmt.format(B.usd) : '—';
-    $('btcNote').textContent = !(B.usd > 0) ? '—' : Number.isFinite(inr) ? 'Converted at ' + fx + ' INR/USD' : 'Needs the USD/INR rate';
+    $('btcNote').textContent = f.ok ? String(f.fx) : '—';
+    $('btcLabel').className = 'bstatus' + (f.ok && !f.level ? '' : ' warn');
+    $('btcLabel').textContent = f.msg;
     const age = B.at ? (Date.now() - B.at) / 60000 : null;
     st.className = 'bstatus';
     if (btcFailed) {
@@ -286,9 +302,10 @@ function renderBtc() {
 function btcLines() {
   try {
     if (!(B.usd > 0)) return [];
-    const { inr } = btcInrValue(), age = B.at ? (Date.now() - B.at) / 60000 : 0;
+    const f = fxState(), inr = f.ok ? B.usd * f.fx : NaN, age = B.at ? (Date.now() - B.at) / 60000 : 0;
     return ['', '*Bitcoin (1 BTC)*',
-      Number.isFinite(inr) ? 'INR: ' + rupee(inr) + ' (converted from USD)' : 'INR: unavailable',
+      Number.isFinite(inr) ? 'INR: ' + rupee(inr) + ' (converted from USD at ' + f.fx + (f.tag ? ', ' + f.tag + ' exchange rate' : '') + ')'
+                           : 'INR: not available (' + f.msg + ')',
       'USD: $' + usdFmt.format(B.usd) + ' (no tax added)',
       'Source: Coinbase, ' + when(B.at) + (btcFailed || age > 1.5 ? ' (DELAYED)' : '')];
   } catch (e) { return []; }
