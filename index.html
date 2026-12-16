@@ -43,9 +43,21 @@ button:disabled{opacity:.5}
 .bstatus{font-size:13px;margin:10px 0 0;color:var(--mute)}
 .bstatus.warn{color:var(--warn)}
 .bstatus.ok::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#58c27d;margin-right:7px}
-.dcx h2{color:#4aa8ff}
-.dcx .big{background:linear-gradient(180deg,#cfe6ff,#4aa8ff 70%);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:clamp(34px,11vw,52px)}
-.dcx{border-color:#17304a}
+select{width:100%;margin-top:4px;background:#000;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;font:500 16px var(--ui)}
+select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.al h2{color:#f7931a}
+.al{border-color:#3a2a14}
+.al-form{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0 0}
+.al-wide{grid-column:1/-1}
+.al-item{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px}
+.al-item.off{opacity:.6}
+.al-item.hit{border-color:#f7931a}
+.al-item>b{font:600 16px var(--ui)}
+.al-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.al-acts button{padding:8px 12px;font-size:13px}
+.al-sound{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px;color:var(--text)}
+.al-sound input{width:auto;margin:0}
+#alBanner{cursor:pointer}
 .rows small{font-size:12px;line-height:1.3}
 .note{font-size:12px;color:var(--mute);margin:6px 2px 0}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--gold);color:#000;padding:10px 16px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s}
@@ -82,19 +94,23 @@ button:disabled{opacity:.5}
   <p class="bstatus" id="btcStatus" role="status">Loading Bitcoin prices…</p>
 </section>
 
-<section class="card dcx" aria-live="polite">
-  <h2>Bitcoin on CoinDCX (BTC/INR market)</h2>
-  <div class="big" id="dcxInr">—</div>
-  <p class="bstatus" style="margin:-4px 0 12px">Latest traded price on CoinDCX's BTC/INR market, an Indian exchange. This is an actual market price, not a conversion.</p>
-  <div class="rows">
-    <span>Bid / Ask</span><b id="dcxBA">—</b>
-    <span>24-hour change</span><b id="dcxChg">—</b>
-    <span>Difference vs converted INR price<br><small id="dcxVsSrc">Needs the converted price above</small></span><b id="dcxGap">—</b>
-    <span>INR per USDT on CoinDCX<br><small>CoinDCX BTC/INR ÷ BTC/USDT</small></span><b id="dcxImp">—</b>
-    <span>Tax</span><b>Not added</b>
+<section class="card al">
+  <h2>Bitcoin price alerts</h2>
+  <p class="bstatus" id="alNow" style="margin:6px 0 10px">Waiting for the Bitcoin price…</p>
+  <div class="al-form">
+    <label>Notify me when Bitcoin<select id="alDir"><option value="below">Falls below</option><option value="above">Rises above</option></select></label>
+    <label>Target price (₹)<input id="alPrice" inputmode="numeric" autocomplete="off" placeholder="e.g. 4000000"></label>
+    <label class="al-wide">Price used for this alert<select id="alSrc"><option value="direct">Coinbase BTC/INR (direct quote)</option><option value="converted">Converted (Coinbase BTC/USD × USD/INR)</option></select></label>
   </div>
-  <p class="bstatus warn" id="dcxNote" hidden></p>
-  <p class="bstatus" id="dcxStatus" role="status">Loading CoinDCX price…</p>
+  <p class="note" id="alPreview"></p>
+  <div class="btns" style="margin-top:10px"><button class="primary" id="alAdd">Add alert</button><button id="alCancel" hidden>Cancel edit</button></div>
+  <p class="bstatus warn" id="alMsg" hidden></p>
+  <div id="alList"></div>
+  <div class="btns" style="margin-top:16px"><button id="alEnable">Enable Notifications</button><button id="alTest">Test Notification</button></div>
+  <label class="al-sound"><input type="checkbox" id="alSound" checked> Play a sound when an alert triggers</label>
+  <p class="bstatus" id="alPerm"></p>
+  <p class="bstatus warn" id="alBanner" hidden></p>
+  <p class="note">Alerts are checked every 30 seconds, but only while this page or app is open and awake. Phones pause web pages soon after you switch apps or lock the screen, so alerts stop until you open it again.</p>
 </section>
 
 <section class="card">
@@ -254,7 +270,7 @@ $('copy').onclick = async () => {
     '',
     'Gold $' + val('gold') + '/oz, Silver $' + val('silver') + '/oz, USD/INR ' + val('inr'),
     manual ? 'Manual rates' : 'Source: ' + (S.src || 'Gold-API.com') + ', ' + (t ? when(t) : 'time unknown') + (delayed ? ' (DELAYED)' : '')
-  ].concat(btcLines(), dcxLines()).join('\n');
+  ].concat(btcLines()).join('\n');
   try { await navigator.clipboard.writeText(text); }
   catch { const a = document.createElement('textarea'); a.value = text; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); }
   toast('Copied. Paste it in WhatsApp');
@@ -341,7 +357,7 @@ function renderBtc() {   // runs whenever a Bitcoin price, the USD/INR rate or t
     else if (last) { st.className = 'bstatus ok'; st.textContent = 'Sources: Coinbase BTC/USD and BTC/INR spot prices. Updated ' + when(last) + '.'; }
     else { st.className = 'bstatus'; st.textContent = 'Loading Bitcoin prices…'; }
   } catch (e) { /* never let the Bitcoin card break the page */ }
-  renderDcx();
+  checkAlerts();
 }
 
 function btcLines() {
@@ -361,81 +377,180 @@ function btcLines() {
 }
 /*BTC-END*/
 
-/*DCX-START*/
-const DCX_KEY = 'gsc:dcx', DCX_STALE_MIN = 2;
-// CoinDCX BTC/INR market: the real latest traded price from CoinDCX's public ticker. Never replaced by a converted price.
-let D = { last: null, bid: null, ask: null, chg: null, usdt: null, ts: null, at: null };
-try { const o = JSON.parse(localStorage.getItem(DCX_KEY) || '{}'); if (o.last > 0) Object.assign(D, o); } catch {}
-let dcxBusy = false, dcxFail = '';
+/*ALERTS-START*/
+const AL_KEY = 'gsc:alerts', AL_MAX = 20, AL_FRESH_MIN = 2;
+let AL = { seq: 0, sound: true, list: [] }, alEditId = null, alMsgTimer = null;
+try {
+  const o = JSON.parse(localStorage.getItem(AL_KEY) || '{}');
+  if (Array.isArray(o.list)) {
+    AL = { seq: +o.seq || 0, sound: o.sound !== false, list: o.list.filter(a => a && a.price > 0 && (a.dir === 'below' || a.dir === 'above')).map(a => ({
+      id: +a.id || 0, price: +a.price, dir: a.dir, src: a.src === 'converted' ? 'converted' : 'direct', on: a.on !== false,
+      fired: !!a.fired, firedAt: a.firedAt || null, firedPrice: a.firedPrice || null })) };
+    AL.list.forEach(a => { if (!a.id) a.id = ++AL.seq; });
+  }
+} catch {}
+try { localStorage.removeItem('gsc:dcx'); } catch {}   // CoinDCX was removed: clear its old saved price
 
-async function coindcxBtcInr() {
-  const j = await getJSON('https://api.coindcx.com/exchange/ticker');
-  if (!Array.isArray(j)) throw new Error('unexpected data received');
-  const find = m => j.find(x => x && x.market === m), num = v => { const x = parseFloat(v); return Number.isFinite(x) ? x : null; };
-  const t = find('BTCINR');
-  if (!t) throw new Error('BTCINR market not found in the CoinDCX ticker');
-  const last = num(t.last_price);
-  if (!(last > 5e4 && last < 1e9)) throw new Error('unexpected data received');
-  const u = find('BTCUSDT'), usdt = u ? num(u.last_price) : null;
-  let ts = Number(t.timestamp); if (ts > 0 && ts < 1e12) ts *= 1000;   // the docs say milliseconds, the live feed sends seconds: accept both
-  return { last, bid: num(t.bid), ask: num(t.ask), chg: num(t.change_24_hour), usdt: usdt > 500 && usdt < 1e7 ? usdt : null, ts: ts > 0 ? ts : null };
+const alSave = () => { try { localStorage.setItem(AL_KEY, JSON.stringify(AL)); } catch {} };
+const alParse = s => { const n = parseFloat(String(s).replace(/[₹,\s]/g, '')); return Number.isFinite(n) ? n : NaN; };
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const alSrcName = s => s === 'direct' ? 'Coinbase BTC/INR direct quote' : 'converted: Coinbase BTC/USD x USD/INR';
+
+// Current price for an alert, or null when it is not fresh enough to trust (saved or failed prices never trigger alerts).
+function alPrice(src) {
+  const fresh = at => at && (Date.now() - at) / 60000 < AL_FRESH_MIN;
+  if (src === 'direct') return !inrFail && B.inr > 0 && fresh(B.inrAt) ? B.inr : null;
+  const f = fxState();
+  return !usdFail && f.ok && B.usd > 0 && fresh(B.usdAt) ? B.usd * f.fx : null;
 }
 
-async function loadDcx() {
-  if (dcxBusy) return;
-  dcxBusy = true;
+// ---- sound (Web Audio; the browser only allows it after you have tapped something on the page) ----
+let audioCtx = null;
+function alUnlockAudio() { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; audioCtx = audioCtx || new C(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch {} }
+function alBeep() {
   try {
-    Object.assign(D, await coindcxBtcInr(), { at: Date.now() }); dcxFail = '';
-    try { localStorage.setItem(DCX_KEY, JSON.stringify(D)); } catch {}
-  } catch (e) { dcxFail = (e && e.message) || String(e); }
-  finally { dcxBusy = false; renderDcx(); }   // a CoinDCX problem never touches gold, silver or the Coinbase prices
+    if (!audioCtx || !AL.sound) return false;
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    [[880, 0], [660, 0.22], [880, 0.44]].forEach(([f, d]) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(0.0001, t0 + d); g.gain.exponentialRampToValueAtTime(0.4, t0 + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.2);
+      o.start(t0 + d); o.stop(t0 + d + 0.21);
+    });
+    return true;
+  } catch { return false; }
 }
+document.addEventListener('click', alUnlockAudio);
+document.addEventListener('touchstart', alUnlockAudio, { passive: true });
 
-function dcxVsConverted() {   // CoinDCX actual price vs (Coinbase BTC/USD x USD/INR); null if either side is unavailable
-  const f = fxState(), conv = f.ok && B.usd > 0 ? B.usd * f.fx : NaN;
-  return { f, conv, pct: D.last > 0 && Number.isFinite(conv) ? (D.last / conv - 1) * 100 : null };
-}
-
-function renderDcx() {
+// ---- system notification (through the service worker: required on Android Chrome and iPhone) ----
+async function alNotify(title, body, tag) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const opts = { body, tag, icon: 'icon-192.png', badge: 'icon-192.png', vibrate: [200, 100, 200, 100, 200] };
   try {
-    const { f, conv, pct } = dcxVsConverted(), has = D.last > 0, imp = has && D.usdt > 0 ? D.last / D.usdt : null;
-    $('dcxInr').textContent = rupee(D.last);
-    $('dcxBA').textContent = has && D.bid > 0 && D.ask > 0 ? rupee(D.bid) + ' / ' + rupee(D.ask) : '—';
-    $('dcxChg').textContent = has && Number.isFinite(D.chg) ? (D.chg > 0 ? '+' : '') + D.chg.toFixed(2) + '%' : '—';
-    $('dcxGap').textContent = pct === null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(1) + '%';
-    $('dcxVsSrc').textContent = pct === null ? 'Needs the converted price above' : 'CoinDCX is ' + (pct >= 0 ? 'higher' : 'lower') + ' than ' + rupee(conv);
-    $('dcxImp').textContent = imp ? imp.toFixed(2) : '—';
-    const ne = $('dcxNote');
-    ne.hidden = !(pct !== null && Math.abs(pct) > 2);
-    if (!ne.hidden) ne.textContent = 'CoinDCX is ' + Math.abs(pct).toFixed(1) + '% ' + (pct > 0 ? 'above' : 'below') + ' the converted international price. ' +
-      (imp && Math.abs(imp / f.fx - 1) > 0.02 ? "A likely reason: Indian exchange prices can trade at a premium or discount to the official exchange rate. CoinDCX's own BTC/INR and BTC/USDT prices imply " +
-        imp.toFixed(2) + ' INR per USDT, against the official ' + f.fx + '. ' : '') + 'The two prices may also be from slightly different moments.';
-    const st = $('dcxStatus'), t = D.ts || D.at, age = t ? (Date.now() - t) / 60000 : null;
-    if (dcxFail) {
-      st.className = 'bstatus warn';
-      st.textContent = has ? 'Could not refresh CoinDCX (' + dcxFail + '). Showing SAVED price from ' + when(t) + ' (' + ago(age) + ' old).'
-                           : 'Could not get the CoinDCX price (' + dcxFail + '). If this keeps saying "blocked", CoinDCX may not allow browser access from this website.';
-    } else if (has && age > DCX_STALE_MIN) {
-      st.className = 'bstatus warn';
-      st.textContent = dcxBusy ? 'Showing saved CoinDCX price from ' + when(t) + ' (' + ago(age) + ' old). Updating…'
-                               : 'DELAYED: the CoinDCX ticker time is ' + when(t) + ' (' + ago(age) + ' ago).';
-    } else if (has) { st.className = 'bstatus ok'; st.textContent = 'Source: CoinDCX ticker, BTC/INR market. Ticker time ' + when(t) + '.'; }
-    else { st.className = 'bstatus'; st.textContent = 'Loading CoinDCX price…'; }
-  } catch (e) { /* never let the CoinDCX card break the page */ }
+    if ('serviceWorker' in navigator) {
+      const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('no service worker')), 3000))]);
+      await reg.showNotification(title, opts); return true;
+    }
+  } catch {}
+  try { new Notification(title, opts); return true; } catch { return false; }
 }
 
-function dcxLines() {
-  try {
-    if (!(D.last > 0)) return [];
-    const { pct } = dcxVsConverted(), t = D.ts || D.at, age = (Date.now() - t) / 60000;
-    const flag = dcxFail ? ' (SAVED)' : age > DCX_STALE_MIN ? ' (DELAYED)' : '';
-    const L = ['', '*Bitcoin on CoinDCX*', 'INR (CoinDCX BTC/INR market, actual latest trade): ' + rupee(D.last) + flag];
-    if (pct !== null) L.push('Difference vs converted INR price: ' + (pct > 0 ? '+' : '') + pct.toFixed(1) + '%');
-    L.push('Source: CoinDCX ticker, ' + when(t) + '. No tax added.');
-    return L;
-  } catch (e) { return []; }
+function alPerm() {
+  if (!('Notification' in window)) return { ok: false, s: IOS
+    ? 'Notifications are not available here. On iPhone: tap Share, then Add to Home Screen, open the app from your Home Screen, and tap Enable Notifications (needs iOS 16.4 or later).'
+    : 'This browser does not support notifications. Alerts will still show on this page and play a sound.' };
+  if (Notification.permission === 'granted') return { ok: true, s: 'Notifications are ON for this site.' };
+  if (Notification.permission === 'denied') return { ok: false, s: 'Notifications are BLOCKED. Allow them in your browser or phone settings for this site, then reload the page.' };
+  return { ok: false, s: 'Notifications are not enabled yet. Tap Enable Notifications.' };
 }
-/*DCX-END*/
+function renderPerm() { const p = alPerm(), e = $('alPerm'); e.className = 'bstatus ' + (p.ok ? 'ok' : 'warn'); e.textContent = p.s; }
+
+function alMsg(text, isErr) {
+  const e = $('alMsg'); e.hidden = false; e.className = 'bstatus ' + (isErr ? 'warn' : 'ok'); e.textContent = text;
+  clearTimeout(alMsgTimer); alMsgTimer = setTimeout(() => { e.hidden = true; }, 9000);
+}
+
+// ---- trigger: each alert fires once, then stays "triggered" until you re-arm it ----
+function alFire(a, p) {
+  a.fired = true; a.firedAt = Date.now(); a.firedPrice = p; alSave();   // saved first, so it can never notify twice
+  const title = 'Bitcoin ' + (a.dir === 'below' ? 'fell below ' : 'rose above ') + rupee(a.price);
+  const body = 'Bitcoin is now ' + rupee(p) + ' (' + alSrcName(a.src) + ').';
+  const b = $('alBanner'); b.hidden = false; b.textContent = title + '. ' + body + ' (tap to dismiss)';
+  alNotify(title, body, 'btc-alert-' + a.id + '-' + a.firedAt);
+  alBeep();
+}
+
+function checkAlerts() {   // runs after every Bitcoin price refresh (every 30 seconds while the page is open)
+  try {
+    for (const a of AL.list) {
+      if (!a.on || a.fired) continue;
+      const p = alPrice(a.src);
+      if (p !== null && (a.dir === 'below' ? p <= a.price : p >= a.price)) alFire(a, p);
+    }
+  } catch (e) { /* alerts never break the page */ }
+  renderAlerts();
+}
+
+function renderAlerts() {
+  try {
+    const fresh = alPrice('direct') !== null, now = $('alNow');
+    now.className = 'bstatus ' + (fresh ? 'ok' : 'warn');
+    now.textContent = !(B.inr > 0) ? 'Waiting for the Bitcoin price. Alerts are checked as soon as it loads.'
+      : 'Current Coinbase BTC/INR: ' + rupee(B.inr) + (fresh ? '. Checked every 30 seconds while this page is open.'
+          : ' (SAVED from ' + when(B.inrAt) + '). Alerts wait for a fresh price.');
+    const el = $('alList');
+    if (!AL.list.length) { el.innerHTML = '<p class="note">No alerts yet. Add one above.</p>'; return; }
+    el.innerHTML = AL.list.map(a => {
+      const p = alPrice(a.src);
+      let st, warn = false;
+      if (!a.on) st = 'Off';
+      else if (a.fired) { st = 'TRIGGERED at ' + rupee(a.firedPrice) + ' on ' + when(a.firedAt) + '. It will not notify again until you tap Re-arm.'; warn = true; }
+      else if (p === null) st = 'Waiting for a fresh price…';
+      else { const d = p - a.price; st = 'Now ' + rupee(p) + ': ' + rupee(Math.abs(d)) + ' (' + Math.abs(d / a.price * 100).toFixed(1) + '%) ' + (d > 0 ? 'above' : 'below') + ' the target.'; }
+      return '<div class="al-item' + (a.on ? '' : ' off') + (a.fired && a.on ? ' hit' : '') + '"><b>' + (a.dir === 'below' ? 'Falls below ' : 'Rises above ') + rupee(a.price) + '</b>' +
+        '<div class="note">Uses: ' + alSrcName(a.src) + '</div><div class="bstatus' + (warn ? ' warn' : '') + '">' + st + '</div><div class="al-acts">' +
+        '<button data-act="toggle" data-id="' + a.id + '">' + (a.on ? 'Turn off' : 'Turn on') + '</button>' +
+        '<button data-act="edit" data-id="' + a.id + '">Edit</button>' +
+        '<button data-act="del" data-id="' + a.id + '">Delete</button>' +
+        (a.fired && a.on ? '<button data-act="rearm" data-id="' + a.id + '">Re-arm</button>' : '') + '</div></div>';
+    }).join('');
+  } catch (e) { /* ignore */ }
+}
+
+function alResetForm() {
+  alEditId = null; $('alPrice').value = ''; $('alAdd').textContent = 'Add alert'; $('alCancel').hidden = true; $('alPreview').textContent = '';
+}
+function alPreview() { const n = alParse($('alPrice').value); $('alPreview').textContent = n > 0 ? '= ' + rupee(n) : ''; }
+$('alPrice').addEventListener('input', alPreview);
+$('alCancel').onclick = alResetForm;
+
+$('alAdd').onclick = () => {
+  alUnlockAudio();
+  const price = alParse($('alPrice').value), dir = $('alDir').value, src = $('alSrc').value;
+  if (!(price > 0 && price < 1e11)) return alMsg('Enter a target price in rupees, for example 4000000 or 40,00,000.', true);
+  if (alEditId === null && AL.list.length >= AL_MAX) return alMsg('You can have up to ' + AL_MAX + ' alerts. Delete one first.', true);
+  let a = alEditId !== null ? AL.list.find(x => x.id === alEditId) : null;
+  if (a) Object.assign(a, { price, dir, src, on: true, fired: false, firedAt: null, firedPrice: null });
+  else { a = { id: ++AL.seq, price, dir, src, on: true, fired: false, firedAt: null, firedPrice: null }; AL.list.push(a); }
+  const p = alPrice(src), already = p !== null && (dir === 'below' ? p <= price : p >= price);
+  alSave(); alResetForm();
+  alMsg(already ? 'Saved. The price is already ' + dir + ' this target, so it triggers now.' : 'Saved.', false);
+  checkAlerts();
+};
+
+$('alList').addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const a = AL.list.find(x => x.id === +b.dataset.id); if (!a) return;
+  const act = b.dataset.act;
+  if (act === 'toggle') { a.on = !a.on; if (a.on) a.fired = false; }
+  else if (act === 'rearm') { a.fired = false; a.on = true; }
+  else if (act === 'del') { if (!confirm('Delete this alert?')) return; AL.list = AL.list.filter(x => x !== a); if (alEditId === a.id) alResetForm(); }
+  else if (act === 'edit') {
+    alEditId = a.id; $('alDir').value = a.dir; $('alPrice').value = String(a.price); $('alSrc').value = a.src;
+    $('alAdd').textContent = 'Save changes'; $('alCancel').hidden = false; alPreview(); $('alPrice').focus(); return;
+  }
+  alSave(); checkAlerts();
+});
+
+$('alSound').checked = AL.sound;
+$('alSound').addEventListener('change', e => { AL.sound = e.target.checked; alSave(); });
+$('alBanner').onclick = () => { $('alBanner').hidden = true; };
+
+async function alAsk() { if ('Notification' in window && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch {} } }
+$('alEnable').onclick = async () => { alUnlockAudio(); await alAsk(); renderPerm(); };
+$('alTest').onclick = async () => {
+  alUnlockAudio(); await alAsk();
+  const p = alPrice('direct') !== null ? B.inr : (B.inr > 0 ? B.inr : null);
+  const sent = await alNotify('Test: Bitcoin price alert', 'This is a test. Bitcoin is now ' + (p ? rupee(p) : 'not loaded yet') + ' (Coinbase BTC/INR).', 'btc-test-' + Date.now());
+  const beeped = alBeep();
+  renderPerm();
+  alMsg(sent ? 'Test notification sent' + (beeped ? ' with a sound.' : '.') + ' If you did not see it, check this app\'s notification settings on your phone.'
+             : 'No system notification was shown. ' + alPerm().s + (beeped ? ' The sound played.' : ''), !sent);
+};
+renderPerm();
+/*ALERTS-END*/
 
 addEventListener('error', e => { $('status').className = 'warn'; $('status').textContent = 'Page error: ' + e.message; });
 fill(); render(); load();
@@ -444,9 +559,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) load
 loadBtc();
 setInterval(() => { if (!document.hidden) loadBtc(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadBtc(); });
-loadDcx();
-setInterval(() => { if (!document.hidden) loadDcx(); }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) loadDcx(); });
+setInterval(() => { if (document.hidden && AL.list.some(a => a.on && !a.fired)) loadBtc(); }, 30000);   // keep alerts fresh in a background tab where the browser allows it
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js'));
 </script>
 </body>
